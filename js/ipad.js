@@ -17,12 +17,17 @@
   }
 
   // Safari'de açıldıysa nasıl kurulacağını anlatır. Ana ekrandaki uygulamanın kitaplığı Safari'dekinden ayrıdır.
-  if (isIOS && !standalone) {
+  // Tam ekran tarayıcıyla okuyan uyarıyı kapatabilir; bir daha çıkmaz.
+  if (isIOS && !standalone && !localStorage.getItem('kurKapali')) {
     const p = document.createElement('section'), b = document.createElement('b'), s = document.createElement('p');
     p.id = 'kur';
     b.textContent = 'Önce ana ekrana ekle';
     s.textContent = 'Paylaş düğmesine, sonra “Ana Ekrana Ekle”ye dokun ve Sahaf’ı oradan aç. Kitaplarını da orada ekle; burada eklediklerin oraya geçmez.';
-    p.append(b, s);
+    const x = document.createElement('button');
+    x.className = 'ico'; x.title = 'Uyarıyı kapat'; x.setAttribute('aria-label', 'Uyarıyı kapat');
+    x.innerHTML = '<svg><use href="#i-x"/></svg>';
+    x.onclick = () => { localStorage.setItem('kurKapali', '1'); p.remove(); };
+    p.append(x, b, s);
     document.querySelector('.lib-top').after(p);
   }
 
