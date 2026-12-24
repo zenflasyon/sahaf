@@ -3,4 +3,4 @@ html { -webkit-text-size-adjust: 100%; touch-action: pan-x pan-y; }
 body { position: fixed; inset: 0; overflow: hidden; -webkit-touch-callout: none; }
 .lf-flow { -webkit-touch-callout: default; }
 .ios input:not([type=range]), .ios textarea, .ios select { font-size: 16px; } /* 16 pikselden küçük kutuya dokununca Safari sayfayı büyütür */
-#kur { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px 18px; margin: 0 0 26px; max-width: 46em; } #kur p { margin: 4px 0 0; color: var(--mut); }
+#kur { position: relative; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px 62px 16px 18px; margin: 0 0 26px; max-width: 46em; } #kur .ico { position: absolute; top: 8px; right: 8px; } #kur p { margin: 4px 0 0; color: var(--mut); }
