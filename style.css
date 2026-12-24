@@ -94,12 +94,25 @@ select { -webkit-appearance: none; appearance: none; height: 42px; border-radius
 .book.at-cover::before { left: 50%; }
 .stack { display: none; position: absolute; top: 3px; bottom: 3px; background: repeating-linear-gradient(90deg, rgba(0,0,0,.24) 0 1px, transparent 1px 3px), var(--paper); }
 .spread .stack { display: block; } .stack.l { right: 100%; border-radius: 3px 0 0 3px; } .stack.r { left: 100%; border-radius: 0 3px 3px 0; } .at-cover .stack.l { display: none; }
+.hot .stack.l { background: repeating-linear-gradient(270deg, rgba(0,0,0,.24) 0 1px, transparent 1px 3px), var(--paper); } /* deste kalınlaşınca çizgiler kaymasın */
 
-.leaf { position: absolute; top: 0; width: var(--pw); height: var(--ph); background: var(--paper); color: var(--ink); overflow: hidden; transform-origin: 0 0; contain: layout paint; }
+/* Yaprağın kabı. Telefonda çevirirken kat çizgisine göre döner ve sağ kenarından taşanı keser (reader.js draw) */
+.sheets { position: absolute; inset: 0; }
+/* Tek sayfada dönen kâğıt sayfanın sol kenarında biter. Masaya taşsaydı çevirme sonunda oradan birden silinirdi. */
+.hot.framed:not(.spread) .sheets { overflow-x: clip; overflow-y: visible; }
+@supports not (overflow: clip) { .hot.framed:not(.spread) .sheets { clip-path: inset(-100vh 0 -100vh 0); } }
+.hold { position: absolute; left: 0; top: 0; width: var(--hs); height: calc(var(--hs) * 2); transform-origin: 0 0; pointer-events: none; }
+.hold.fold { overflow: hidden; overflow: clip; }
+.hot .hold, .flipping .hold { will-change: transform, opacity; }
+.leaf { pointer-events: auto; position: absolute; left: 0; top: 0; width: var(--pw); height: var(--ph); background: var(--paper); color: var(--ink); overflow: hidden; transform-origin: 0 0; contain: layout paint; }
 .flipping .leaf { will-change: transform, clip-path; }
+.lf-ink { position: absolute; inset: 0; border-radius: inherit; }
+.hot .leaf, .hot .lf-ink { will-change: transform; } .hot .leaf { overflow: visible; contain: layout; }
+.hot .lf-tex { background-image: none; } .lf-tex canvas { position: absolute; inset: 0; width: 100%; height: 100%; border-radius: inherit; }
+.hot .lf-tex, .hot .lf-gutter, .hot .solo .lf-clip { border-radius: inherit; }
 .leaf.void { visibility: hidden !important; }
 .leaf.blank .lf-clip { visibility: hidden; } /* boş sayfada, yaprağın önceki metni görünmesin */
-.leaf.measure { visibility: hidden; left: 0; pointer-events: none; z-index: -1; }
+.leaf.measure { visibility: hidden; pointer-events: none; z-index: -1; }
 .framed .leaf[data-side="r"] { border-radius: 0 4px 4px 0; } .framed.spread .leaf[data-side="l"] { border-radius: 4px 0 0 4px; }
 /* Sayfa kenarları sırta doğru hafifçe aşağı kıvrılır */
 .framed.spread .leaf[data-side="r"] { border-radius: 26px 4px 4px 26px / 5px 4px 4px 5px; } .framed.spread .leaf[data-side="l"] { border-radius: 4px 26px 26px 4px / 4px 5px 5px 4px; }
@@ -122,20 +135,12 @@ select { -webkit-appearance: none; appearance: none; height: 42px; border-radius
   linear-gradient(270deg, rgba(var(--gs),.66), rgba(var(--gs),.42) 1px, rgba(var(--gs),.29) .6%, rgba(var(--gs),.2) 1.3%, rgba(var(--gs),.135) 2.6%, rgba(var(--gs),.088) 4.4%, rgba(var(--gs),.05) 6.8%, rgba(var(--gs),.022) 9.8%, rgba(var(--gs),.006) 13%, transparent 16%); }
 .book:not(.framed) .lf-gutter { opacity: .6; }
 
-/* Kıvrılma ışığı */
-.lf-shade { position: absolute; left: 0; top: 0; pointer-events: none; }
-.lf-shade.curl { background: linear-gradient(90deg, rgba(var(--gs),.42), rgba(var(--gs),.14) 12%, rgba(255,255,255,.30) 30%, rgba(255,255,255,.10) 46%, rgba(var(--gs),.12) 74%, transparent); }
-.lf-shade.bend { background: linear-gradient(90deg, rgba(var(--gs),.26), rgba(255,255,255,.12) 42%, transparent); }
-.lf-shade.under { background: linear-gradient(90deg, rgba(var(--gs),.50), rgba(var(--gs),.17) 34%, transparent); }
-.dark .lf-shade.curl { background: linear-gradient(90deg, rgba(var(--gs),.75), rgba(255,255,255,.05) 14%, rgba(255,255,255,.17) 30%, rgba(255,255,255,.05) 48%, rgba(var(--gs),.26) 76%, transparent); }
-.paperback { filter: brightness(.965); } .dark .paperback { filter: brightness(1.25); }
-.cast { position: absolute; top: 0; width: var(--pw); height: var(--ph); transform-origin: 0 0; pointer-events: none; }
-.cast > * { position: absolute; }
-/* Üç parça köşede kesintisiz birleşir; kat çizgisine yaklaştıkça gölge söner */
-.ca { --c: rgba(var(--gs),.34), rgba(var(--gs),.10) 45%, transparent; background: linear-gradient(270deg, var(--c)); -webkit-mask-image: linear-gradient(180deg, transparent, #000 45%); }
-.cb { --c: rgba(var(--gs),.34), rgba(var(--gs),.10) 45%, transparent; background: linear-gradient(180deg, var(--c)); -webkit-mask-image: linear-gradient(270deg, transparent, #000 45%); }
-.cc { --c: rgba(var(--gs),.34), rgba(var(--gs),.10) 45%, transparent; background: radial-gradient(farthest-side at 100% 0, var(--c)); }
-.ca.up { -webkit-mask-image: linear-gradient(0deg, transparent, #000 45%); } .cb.up { background: linear-gradient(0deg, var(--c)); } .cc.up { background: radial-gradient(farthest-side at 100% 100%, var(--c)); }
+/* Kıvrılma ışığı ve gölgeler: 100 piksellik kareler; bir kez çizilir (reader.js light), çevirirken yalnızca döndürülüp büyütülür */
+.lf-sb { position: absolute; inset: 0; overflow: hidden; pointer-events: none; border-radius: inherit; }
+.lt, .lf-shade { position: absolute; left: 0; top: 0; width: 100px; height: 100px; transform-origin: 0 0; } .lt { visibility: hidden; } .lf-shade { display: none; background: #000; }
+.folding .lt { visibility: visible; will-change: transform, opacity; } .flipping .lf-shade { will-change: transform, opacity; }
+.leaf.paperback { background: var(--back); } .paperback .lf-ink { display: none; }
+.cast { position: absolute; top: 0; width: var(--pw); height: var(--ph); transform-origin: 0 0; pointer-events: none; } .flipping .cast { will-change: transform; }
 
 /* Kitap içeriği */
 .bk { text-align: var(--ta); overflow-wrap: break-word; orphans: 2; widows: 2; }
@@ -148,7 +153,7 @@ select { -webkit-appearance: none; appearance: none; height: 42px; border-radius
 .bk a { color: var(--acc); text-decoration: none; } .bk a:not([data-to]):not([data-ext]) { color: inherit; }
 .solo .lf-clip { left: 0; top: 0; width: 100%; height: 100%; } .solo .lf-flow { width: 100%; height: 100%; columns: auto; }
 .solo .bk { height: 100%; margin: 0; } .solo .bk img { width: 100%; height: 100%; max-height: 100% !important; object-fit: contain; display: block; }
-.lf-clip { z-index: 1; } .lf-shade, .solo .lf-gutter { z-index: 2; } /* sırt gölgesi yazının altında kalır, yazı solmaz; kapakta ve çevirirken üstte */
+.lf-clip { z-index: 1; } .lf-sb, .solo .lf-gutter { z-index: 2; } /* sırt gölgesi yazının altında kalır, yazı solmaz; kapakta ve çevirirken üstte */
 .solo .lf-gutter { opacity: .6; }
 .hl { color: inherit; border-radius: 2px; } .hl.sari { background: rgba(255,214,54,.48); } .hl.yesil { background: rgba(104,205,122,.42); } .hl.mavi { background: rgba(94,176,240,.42); } .hl.pembe { background: rgba(244,128,170,.42); }
 .dark .hl.sari { background: rgba(214,170,30,.42); } .hl.noted { border-bottom: 2px dotted currentColor; } .found { background: #ff9a3c; color: #1c1206; border-radius: 2px; }
