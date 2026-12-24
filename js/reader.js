@@ -11,6 +11,10 @@
   const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
   const ease = t => t < .5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
   const easeOut = t => 1 - Math.pow(1 - t, 3);
+  // Telefon ve tablette kıvrılan kâğıdın hareketi. Tek sayfada kâğıt soldan çıkıp gider ya da soldan girer: orada yavaşlarsa
+  // sol kenarda ince, çizgi gibi bir şerit asılı kalır. Çift sayfada sola yatar; sonu eskisinden az yavaşlar.
+  const LEAVE = t => t * t * (1.6 - .6 * t), LET_GO = t => t * (.7 + .3 * t), ENTER = t => 1 - LEAVE(1 - t);
+  const LAY = t => t < .5 ? 2 * t * t : 1 - 2 * (1 - t) * (1 - t), LAY_GO = t => 1 - (1 - t) * (1 - t);
   const mat = m => `matrix(${m.join()})`;
   const mul = (p, q) => [p[0] * q[0] + p[2] * q[1], p[1] * q[0] + p[3] * q[1], p[0] * q[2] + p[2] * q[3], p[1] * q[2] + p[3] * q[3], p[0] * q[4] + p[2] * q[5] + p[4], p[1] * q[4] + p[3] * q[5] + p[5]];
   const B = 100; // gölge parçalarının ölçüsü (style.css ile aynı); çevirirken büyütülüp küçültülürler
@@ -481,6 +485,7 @@
     play(to, dur, fn, fresh) {
       const f = this.flip, from = f.p, dy0 = f.dy, d = Math.max(140, dur * Math.max(.35, Math.abs(to - from))), hot = this.hot;
       let t0 = performance.now(), at = fresh ? 0 : 8, was = 0;
+      if (hot && f.kind === 'kivrim') fn = this.L.spread ? (fresh ? LAY : LAY_GO) : to === 1 ? (fresh ? LEAVE : LET_GO) : fresh ? ENTER : fn;
       if (this.S.sound && f.kind !== 'yok' && !f.rung && to === (f.dir > 0 ? 1 : 0)) { f.rung = true; rustle(this.S.speed); }
       if (f.kind === 'yok') { f.p = to; this.settle(); return; }
       cancelAnimationFrame(f.raf);
@@ -567,9 +572,9 @@
         s.transform = mat([dx * u, dy * u, -dy * v, dx * v, ox + dy * D, oy - dx * D]); s.opacity = o.toFixed(3);
       };
       const depth = d / 2;
-      // Çift sayfada yaprak sola yatarken kıvrım gölgesi tümüyle söner; yoksa çevirme bitince birden silinirdi
+      // Yaprak sola yatarken ya da soldan çıkarken kıvrım gölgesi tümüyle söner; yoksa çevirme bitince birden silinirdi
       const lay = clamp((p - .76) / .24, 0, 1), full = .35 + .65 * Math.min(1, depth / (W * .2));
-      strip(this.curl, W - mx, my, -nx, ny, clamp(depth, 6, W * .34), spread ? full * (1 - lay * lay * (3 - 2 * lay)) : .35 + (full - .35) * (1 - Math.max(0, p - .86) / .14 * .9));
+      strip(this.curl, W - mx, my, -nx, ny, clamp(depth, 6, W * .34), spread || this.hot ? full * (1 - lay * lay * (3 - 2 * lay)) : .35 + (full - .35) * (1 - Math.max(0, p - .86) / .14 * .9));
       strip(this.bend, mx, my, -nx, -ny, clamp(depth * .5, 4, W * .16), Math.min(1, high * 1.6));
       strip(this.under, mx, my, nx, ny, clamp(depth * .9, 8, W * .4), Math.min(1, high * 1.5));
 
