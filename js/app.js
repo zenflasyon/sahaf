@@ -30,7 +30,7 @@
     return room;
   }
   const reader = new Reader($('stage'), {
-    room: roomNow,
+    phone, room: roomNow,
     move: onMove, center: () => { const q = document.body.classList.contains('quiet'); if (q && windowed()) setBars(true); else quiet(!q); },
     edge: dir => toast(dir > 0 ? 'Kitabın sonuna geldin.' : 'Kitabın başındasın.'),
     link: u => ask('Bağlantı tarayıcıda açılsın mı?', u, 'Aç').then(ok => ok && Host.post('open', u)),
@@ -47,9 +47,11 @@
   async function applyTheme() {
     const job = ++themeJob, id = activeTheme(), t = themeOf(id, S);
     root.classList.toggle('dark', t.ui === 'dark');
-    for (const [k, v] of [['--paper', t.paper], ['--ink', t.ink], ['--soft', t.soft], ['--acc', t.acc], ['--desk', t.desk], ['--gs', t.shade], ['--gh', t.glow]]) root.style.setProperty(k, v);
+    for (const [k, v] of [['--paper', t.paper], ['--ink', t.ink], ['--soft', t.soft], ['--acc', t.acc], ['--desk', t.desk], ['--gs', t.shade], ['--gh', t.glow], ['--back', t.back]]) root.style.setProperty(k, v);
+    reader.light(t.shade, t.ui === 'dark'); reader.paper(t.tex);
     $('warm').style.opacity = S.warm / 100 * .5;
     $('dark').style.opacity = (100 - S.bright) / 100 * .82;
+    if (phone) { $('warm').hidden = !S.warm; $('dark').hidden = S.bright >= 100; } // boş dursa da her karede ekrana karıştırılırdı
     Host.post('theme', (document.body.classList.contains('read') ? (S.desk === 'tema' && innerWidth < 700 ? t.paper : t.desk) : getComputedStyle(root).getPropertyValue('--bg').trim()) + '|' + t.ui);
     const tex = t.tex ? await texture(t.tex) : 'none';
     let desk = 'none', tile = false;

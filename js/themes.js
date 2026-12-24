@@ -55,6 +55,8 @@
       Object.assign(t, { paper: S.paper, ink: S.ink, soft: mix(S.paper, S.ink, .55), acc: mix(S.ink, dark ? '#7cc0a8' : '#1f6f5c', .7), desk: mix(S.paper, '#000000', dark ? .5 : .22), ui: dark ? 'dark' : 'light', tex: dark ? null : 'grain' });
     }
     t.shade = shade(t.paper, t.ui === 'dark');
+    // Çevrilen kâğıdın boş arka yüzü: açık temalarda ön yüzden az koyu, koyu temalarda biraz açık
+    t.back = '#' + [1, 3, 5].map(i => Math.min(255, Math.round(parseInt(t.paper.slice(i, i + 2), 16) * (t.ui === 'dark' ? 1.25 : .965))).toString(16).padStart(2, '0')).join('');
     // Simsiyah kâğıtta (Gece) sırt ışığı leke gibi durur, gölge de görünmez; ikisi de çizilmez
     const black = Math.max(...[1, 3, 5].map(i => parseInt(t.paper.slice(i, i + 2), 16))) < 16;
     t.glow = black ? 0 : t.ui === 'dark' ? (lum(t.paper) < .03 ? .018 : .035) : t.tex === 'aged' ? .16 : .42;
@@ -85,6 +87,7 @@
     g.drawImage(s, 0, 0, w, h);
   }
 
+  const THEMED = new Set(['grain', 'news', 'aged']); // kâğıt dokuları; çizilmiş hâli saklanır, masa resimleri saklanmaz
   const DRAW = {
     grain: () => canvas(256, 256, (g, w, h) => noise(g, w, h, rng(7), 16, true)),
     news: () => canvas(320, 320, (g, w, h) => {
@@ -159,27 +162,37 @@
       for (let i = 0; i < 420; i++) { g.fillStyle = `rgba(225,232,255,${.1 + r() * .7 * (1 - i / 500)})`; g.beginPath(); g.arc(r() * w, r() * h, .3 + Math.pow(r(), 6) * 1.7, 0, 6.3); g.fill(); }
     })
   };
-  const cache = new Map();
+  const cache = new Map(), drawn = new Map();
+  function textureCanvas(name) { if (!drawn.has(name)) drawn.set(name, DRAW[name]()); return drawn.get(name); }
   function texture(name) {
-    if (!cache.has(name)) cache.set(name, new Promise(ok => DRAW[name]().toBlob(b => ok(`url("${URL.createObjectURL(b)}")`), name === 'ahsap' || name === 'tas' || name === 'gece' ? 'image/jpeg' : 'image/png', .9)));
+    if (!cache.has(name)) cache.set(name, new Promise(ok => (THEMED.has(name) ? textureCanvas(name) : DRAW[name]()).toBlob(b => ok(`url("${URL.createObjectURL(b)}")`), name === 'ahsap' || name === 'tas' || name === 'gece' ? 'image/jpeg' : 'image/png', .9)));
     return cache.get(name);
   }
 
   // ---- Sayfa sesi: kayıt değil, süzülmüş gürültüden üretilir ----
-  let ac;
+  let ac, bufs = [], bufSpeed = 0;
+  const KINDS = 4; // hışırtı baştan üretilip saklanır, çevirirken yalnızca çalınır; dört çeşit ve değişen süzgeç aynılığı giderir
+  function noiseBuffer(dur) {
+    const n = Math.floor(ac.sampleRate * dur), buf = ac.createBuffer(1, n, ac.sampleRate), d = buf.getChannelData(0);
+    let lp = 0, crack = 0;
+    for (let i = 0; i < n; i++) {
+      const t = i / n, env = Math.pow(Math.sin(Math.PI * Math.pow(t, .62)), 1.7) * .55 + (t > .78 ? Math.exp(-(t - .78) * 46) * .5 : 0);
+      if (Math.random() < .004) crack = (Math.random() - .5) * 1.4;
+      crack *= .93;
+      lp += ((Math.random() * 2 - 1) - lp) * .62;
+      d[i] = (lp * .8 + crack * .5) * env;
+    }
+    return buf;
+  }
+  function sound(speed, k) {
+    ac = ac || new (window.AudioContext || window.webkitAudioContext)();
+    if (bufSpeed !== speed) { bufs = []; bufSpeed = speed; }
+    return bufs[k] || (bufs[k] = noiseBuffer(.42 / speed));
+  }
   function rustle(speed) {
     try {
-      ac = ac || new (window.AudioContext || window.webkitAudioContext)();
+      const buf = sound(speed, Math.floor(Math.random() * KINDS)), dur = buf.duration;
       if (ac.state !== 'running') ac.resume(); // iPad'de arama gelince "interrupted" olur
-      const dur = .42 / speed, n = Math.floor(ac.sampleRate * dur), buf = ac.createBuffer(1, n, ac.sampleRate), d = buf.getChannelData(0);
-      let lp = 0, crack = 0;
-      for (let i = 0; i < n; i++) {
-        const t = i / n, env = Math.pow(Math.sin(Math.PI * Math.pow(t, .62)), 1.7) * .55 + (t > .78 ? Math.exp(-(t - .78) * 46) * .5 : 0);
-        if (Math.random() < .004) crack = (Math.random() - .5) * 1.4;
-        crack *= .93;
-        lp += ((Math.random() * 2 - 1) - lp) * .62;
-        d[i] = (lp * .8 + crack * .5) * env;
-      }
       const s = ac.createBufferSource(), f = ac.createBiquadFilter(), v = ac.createGain();
       s.buffer = buf; f.type = 'bandpass'; f.Q.value = .55;
       f.frequency.setValueAtTime(1500 + Math.random() * 400, ac.currentTime);
@@ -190,5 +203,8 @@
     } catch (_) { /* ses yoksa sessiz çevir */ }
   }
 
-  Object.assign(window, { THEMES, DESKS, FONTS, PAPERS, INKS, themeOf: theme, texture, rustle });
+  // Kitap açılınca, sayfa çevrilmeden önce ses hazırlanır; her çeşit ayrı bir anda, arayüzü bekletmeden
+  rustle.prep = (speed, k = 0) => { try { sound(speed, k); } catch (_) { return; } if (k + 1 < KINDS) setTimeout(() => rustle.prep(speed, k + 1), 60); };
+
+  Object.assign(window, { THEMES, DESKS, FONTS, PAPERS, INKS, themeOf: theme, texture, textureCanvas, rustle });
 })();

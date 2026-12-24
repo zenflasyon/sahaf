@@ -1,7 +1,9 @@
 'use strict';
 // Sayfa düzeni ve sayfa çevirme.
 // Her yaprak, bölümün CSS sütunlarına dökülmüş canlı bir kopyasıdır; kâğıt kıvrılması
-// kat çizgisine göre kırpma (clip-path) ve yansıtma (matrix) ile çizilir.
+// kat çizgisine göre kırpma ve yansıtma (matrix) ile çizilir. Kırpma bilgisayarda clip-path ile yapılır (metin keskin kalır).
+// Telefonda ise her yaprağın kabı (.hold) kat çizgisine göre döndürülür ve taşanı keser: hiçbir şey yeniden boyanmaz,
+// ekran kartı hazır katmanları yalnızca hareket ettirir.
 (function () {
   const GAP = 80;
   const { plain, rawIndex, hyphenate } = TextPos;
@@ -9,19 +11,39 @@
   const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
   const ease = t => t < .5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
   const easeOut = t => 1 - Math.pow(1 - t, 3);
+  const mat = m => `matrix(${m.join()})`;
+  const mul = (p, q) => [p[0] * q[0] + p[2] * q[1], p[1] * q[0] + p[3] * q[1], p[0] * q[2] + p[2] * q[3], p[1] * q[2] + p[3] * q[3], p[0] * q[4] + p[2] * q[5] + p[4], p[1] * q[4] + p[3] * q[5] + p[5]];
+  const B = 100; // gölge parçalarının ölçüsü (style.css ile aynı); çevirirken büyütülüp küçültülürler
+
+  // Çevirme ışığı ve gölgesi. Küçük tuvallere tema başına bir kez çizilir; CSS degradesi olsaydı büyüyüp küçülürken her karede yeniden boyanırdı.
+  // Duraklar: [yer, renk, saydamlık]; ara değerler CSS'teki gibi saydamlıkla çarpılmış renkten alınır
+  function ramp(stops, t) {
+    let i = 1;
+    while (i < stops.length - 1 && t > stops[i][0]) i++;
+    const [p, c, a] = stops[i - 1], [q, d, b] = stops[i], k = clamp((t - p) / (q - p), 0, 1), al = a + (b - a) * k;
+    return [...[0, 1, 2].map(n => al ? (c[n] * a * (1 - k) + d[n] * b * k) / al : 0), al];
+  }
+  function paint(cv, w, h, fn) {
+    cv.width = w; cv.height = h;
+    const g = cv.getContext('2d'), im = g.createImageData(w, h);
+    for (let y = 0, i = 0; y < h; y++) for (let x = 0; x < w; x++, i += 4) { const c = fn((x + .5) / w, (y + .5) / h); for (let n = 0; n < 3; n++) im.data[i + n] = c[n]; im.data[i + 3] = c[3] * 255 + .5; }
+    g.putImageData(im, 0, 0);
+  }
 
   class Leaf {
     constructor(R) {
       this.R = R;
-      this.el = mk('leaf', R.box);
+      this.hold = mk('hold', R.sheets);
+      this.el = mk('leaf', this.hold);
       this.tex = mk('lf-tex', this.el);
-      this.head = mk('lf-head', this.el);
-      this.clip = mk('lf-clip', this.el);
+      const ink = mk('lf-ink', this.el); // yazının katmanı
+      this.head = mk('lf-head', ink);
+      this.clip = mk('lf-clip', ink);
       this.flow = mk('lf-flow', this.clip);
-      this.foot = mk('lf-foot', this.el);
-      this.mark = mk('lf-mark', this.el);
-      mk('lf-gutter', this.el);
-      this.shade = mk('lf-shade', this.el);
+      this.foot = mk('lf-foot', ink);
+      this.mark = mk('lf-mark', ink);
+      mk('lf-gutter', ink);
+      this.sb = mk('lf-sb', this.el); this.shade = mk('lf-shade', this.sb);
       this.el.leaf = this;
       this.key = ''; this.sec = -1; this.page = null;
     }
@@ -57,13 +79,18 @@
   class Reader {
     constructor(stage, on) {
       this.stage = stage; this.on = on;
-      this.box = mk('book', stage);
+      this.hot = !!on.phone; this.busy = 0; // hot: telefon ve tablet, hafif çizim
+      this.box = mk('book', stage); this.box.classList.toggle('hot', this.hot);
       this.stackL = mk('stack l', this.box); this.stackR = mk('stack r', this.box);
+      this.sheets = mk('sheets', this.box); // yaprakların kabı
       this.measure = new Leaf(this); this.measure.el.classList.add('measure');
       const view = () => ({ v: null, l: new Leaf(this), r: new Leaf(this) });
       this.vp = view(); this.vc = view(); this.vn = view();
       this.back = new Leaf(this); this.back.el.classList.add('paperback');
-      this.cast = mk('cast', this.box); this.castA = mk('ca', this.cast); this.castB = mk('cb', this.cast); this.castC = mk('cc', this.cast);
+      this.cast = mk('cast', this.sheets); let lost;
+      const relight = () => { clearTimeout(lost); lost = setTimeout(() => { const [c, d] = this.lit; this.lit = null; this.light(c, d); }, 50); }; // ekran kartı belleği boşaltılırsa yeniden çizilir
+      const cv = parent => { const e = document.createElement('canvas'); e.className = 'lt'; e.addEventListener('contextrestored', relight); if (parent) parent.appendChild(e); return e; };
+      this.castA = cv(this.cast); this.castB = cv(this.cast); this.castC = cv(this.cast); this.curl = cv(); this.bend = cv(); this.under = cv();
       this.style = document.createElement('style'); document.head.appendChild(this.style);
       this.ver = 0; this.flip = null; this.ready = false; this.find = null;
       this.bindPointer();
@@ -72,6 +99,39 @@
     }
 
     get S() { return Settings; }
+
+    // Telefonda kâğıt dokusu yaprağa tuvalle çizilir. Dokulu bir arka plan resmi olsaydı, tarayıcı dönen sayfanın
+    // yazısını da her karede baştan boyardı (Chromium, içinde resim olan ve dönen katmanı yeniden boyuyor).
+    paper(name) { this.grain = name || ''; if (this.L) for (const v of [this.vp, this.vc, this.vn]) for (const f of [v.l, v.r, this.back]) if (f.dressed !== undefined) this.dress(f); }
+    dress(leaf) {
+      if (!this.hot) return;
+      const { pw, ph } = this.L, src = this.grain && textureCanvas(this.grain), fit = this.grain === 'aged'; // "aged" tüm sayfaya gerilir, ötekiler döşenir
+      const key = src ? [this.grain, fit || pw + 'x' + ph].join() : '';
+      if (leaf.dressed === key) return;
+      leaf.dressed = key;
+      if (!src) { leaf.tex.replaceChildren(); leaf.cv = null; return; }
+      if (!leaf.cv) { leaf.cv = document.createElement('canvas'); leaf.cv.addEventListener('contextrestored', () => { if (leaf.cv) { leaf.dressed = null; this.dress(leaf); } }); leaf.tex.replaceChildren(leaf.cv); }
+      const c = leaf.cv, g = c.getContext('2d');
+      c.width = fit ? src.width : pw; c.height = fit ? src.height : ph;
+      if (fit) g.drawImage(src, 0, 0); else { g.fillStyle = g.createPattern(src, 'repeat'); g.fillRect(0, 0, pw, ph); }
+      if (leaf === this.back) { g.globalCompositeOperation = 'source-atop'; g.fillStyle = 'rgba(0,0,0,.035)'; g.fillRect(0, 0, c.width, c.height); } // arka yüz az koyudur (themes.js back)
+    }
+
+    // Gölge rengi temadan gelir ("r,g,b")
+    light(rgb, dark) {
+      if (this.lit && this.lit[0] === rgb && this.lit[1] === dark) return;
+      this.lit = [rgb, dark];
+      const g = rgb.split(',').map(Number), w = [255, 255, 255];
+      const strip = (cv, stops) => paint(cv, 256, 2, x => ramp(stops, x));
+      strip(this.curl, dark ? [[0, g, .75], [.14, w, .05], [.30, w, .17], [.48, w, .05], [.76, g, .26], [1, g, 0]] : [[0, g, .42], [.12, g, .14], [.30, w, .30], [.46, w, .10], [.74, g, .12], [1, g, 0]]);
+      strip(this.bend, [[0, g, .26], [.42, w, .12], [1, w, 0]]);
+      strip(this.under, [[0, g, .50], [.34, g, .17], [1, g, 0]]);
+      // Kâğıdın altına düşen gölge: iki kenar ve köşe. Kat çizgisine yaklaştıkça söner
+      const fall = [[0, g, .34], [.45, g, .10], [1, g, 0]], fade = (c, t) => { c[3] *= clamp(t / .45, 0, 1); return c; };
+      paint(this.castA, 64, 64, (x, y) => fade(ramp(fall, 1 - x), y));
+      paint(this.castB, 64, 64, (x, y) => fade(ramp(fall, y), 1 - x));
+      paint(this.castC, 64, 64, (x, y) => ramp(fall, Math.hypot(1 - x, y)));
+    }
 
     async open(book, rec) {
       this.close();
@@ -85,6 +145,7 @@
     }
     close() {
       if (this.flip) this.settle(true);
+      this.sync();
       this.job = (this.job || 0) + 1; this.ready = false; this.find = null;
       for (const f of [this.measure, this.vp.l, this.vp.r, this.vc.l, this.vc.r, this.vn.l, this.vn.r]) { f.flow.replaceChildren(); f.key = ''; f.page = null; }
       this.style.textContent = '';
@@ -123,6 +184,7 @@
     async relayout() {
       if (!this.book) return;
       if (this.flip) this.settle(true);
+      this.sync();
       const job = this.job = (this.job || 0) + 1;
       const S = this.S, F = FONTS[S.font] || FONTS.Literata;
       if (!this.stage.clientWidth || !this.stage.clientHeight) return;
@@ -132,11 +194,11 @@
       const mx = Math.round(clamp(pw * [.045, .07, .1, .13, .165][S.margin], 14, 130));
       const my = Math.round(S.labels ? clamp(ph * .075, low ? 32 : framed ? 40 : 54, 74) : clamp(ph * .05, 22, 50));
       const cw = pw - mx * 2, ch = Math.max(lhp * 3, Math.floor((ph - my * 2) / lhp) * lhp);
-      this.L = { key, spread, pw, ph, cw, ch, mx, my, step: cw + GAP, spine: spread ? pw : 0 };
+      this.L = { key, spread, pw, ph, cw, ch, mx, my, step: cw + GAP, spine: spread ? pw : 0, hs: Math.ceil(Math.hypot(pw, ph) * 1.2) };
       const st = this.box.style, set = (k, v) => st.setProperty(k, v);
       set('--pw', pw + 'px'); set('--ph', ph + 'px'); set('--cw', cw + 'px'); set('--ch', ch + 'px');
       set('--mx', mx + 'px'); set('--my', Math.round((ph - ch) / 2) + 'px'); set('--gap', GAP + 'px');
-      set('--fs', fs + 'px'); set('--lh', S.lh); set('--wt', S.wt); set('--ta', S.align === 'left' ? 'left' : 'justify');
+      set('--hs', this.L.hs + 'px'); set('--fs', fs + 'px'); set('--lh', S.lh); set('--wt', S.wt); set('--ta', S.align === 'left' ? 'left' : 'justify');
       set('--ff', F.css);
       if (S.font === 'yayinci') st.removeProperty('--uf'); else set('--uf', F.css);
       this.box.classList.toggle('spread', spread);
@@ -154,6 +216,7 @@
       this.show(this.viewAt(this.anchor.sec, this.anchor.off), true);
       this.ready = true;
       this.countAll(job);
+      if (this.hot && S.sound) setTimeout(() => job === this.job && rustle.prep(this.S.speed), 700);
     }
 
     // Resimlerin gerçek ölçüleri bilinmeden sayfa sayılamaz
@@ -190,7 +253,7 @@
     }
     // Vurgular değişince yalnızca ilgili bölüm yeniden kurulur; sayfa düzeni aynı kalır
     refresh(sec) {
-      this.tpl.delete(sec);
+      this.sync(); this.tpl.delete(sec);
       for (const v of [this.vp, this.vc, this.vn]) for (const f of [v.l, v.r]) if (f.sec === sec && f.page !== null) { f.key = ''; f.set(f.sec, f.page, f.side); }
       if (this.measure.sec === sec) this.measure.key = '';
     }
@@ -206,7 +269,8 @@
       for (let i = 0; i < book.sections.length; i++) {
         if (this.counts[i]) continue;
         await new Promise(ok => setTimeout(ok, this.flip ? 90 : 4));
-        while (this.flip && job === this.job) await new Promise(ok => setTimeout(ok, 90));
+        // Bölüm saymak telefonu bir an meşgul eder; sayfa çevrilirken ve hemen sonrasında beklenir
+        while ((this.flip || (this.hot && performance.now() - this.busy < 400)) && job === this.job) await new Promise(ok => setTimeout(ok, 90));
         if (job !== this.job) return;
         await this.prepare(i);
         if (job !== this.job) return;
@@ -223,6 +287,7 @@
       return String(n);
     }
     relabel() {
+      this.sync();
       for (const v of [this.vp, this.vc, this.vn]) { v.l.label(); v.r.label(); }
       this.on.move(this.info());
     }
@@ -305,15 +370,24 @@
       if (!keep) this.anchor = this.here();
       this.moved();
     }
-    rest() { // duruk hâl: yalnızca geçerli görünüm açık
-      for (const view of [this.vp, this.vc, this.vn]) for (const f of [view.l, view.r]) {
-        const s = f.el.style, on = view === this.vc && !(f === view.l && !this.L.spread);
-        s.cssText = `left:${f === view.r ? this.L.spine : 0}px;` + (on ? 'z-index:2' : 'visibility:hidden');
-        f.shade.className = 'lf-shade'; f.shade.style.cssText = '';
+    // Duruk hâl: yalnızca geçerli görünüm açık. Telefonda komşu sayfalar onun altında boyanmış bekler,
+    // böylece sayfa çevrilmeye başlarken boyama beklenmez.
+    rest() {
+      const { vp, vc, vn } = this, sp = this.L.spread;
+      for (const view of [vp, vc, vn]) for (const f of [view.l, view.r]) {
+        const l = f === view.l, use = sp || !l, on = view === vc && use;
+        const under = this.hot && !on && use && view.v && !isVoid(l ? vc.l : vc.r) && !isVoid(f);
+        f.hold.className = 'hold';
+        f.hold.style.cssText = `left:${l ? 0 : this.L.spine}px;` + (on ? 'z-index:3' : under ? `z-index:${view === vn ? 2 : 1}` : 'visibility:hidden');
+        f.hold.ariaHidden = on ? null : 'true';
+        if (on || under) this.dress(f);
+        f.el.style.cssText = ''; f.shade.style.cssText = '';
       }
-      this.back.el.style.cssText = 'visibility:hidden';
+      if (!sp && vc.v) this.dress(this.back);
+      this.back.hold.className = 'hold'; this.back.el.style.cssText = '';
+      this.back.hold.style.cssText = this.hot && !sp && vc.v ? 'z-index:0' : 'visibility:hidden';
       this.cast.style.cssText = 'visibility:hidden';
-      this.box.classList.remove('flipping');
+      this.box.classList.remove('flipping', 'folding');
       this.box.classList.toggle('at-cover', this.vc.l.el.classList.contains('void'));
     }
     here() {
@@ -325,6 +399,7 @@
       return { sec: f.sec, off: this.book.sections[f.sec].solo ? 0 : f.range()[1] };
     }
     info() {
+      this.sync();
       const b = this.book, a = this.anchor, s = b.sections[a.sec], end = this.hereEnd();
       const atEnd = !this.vn.v && a.sec === b.sections.length - 1;
       const ch = b.chapterAt(end.sec, Math.max(a.sec === end.sec ? a.off : 0, end.off - 1));
@@ -339,15 +414,18 @@
       this.on.move(i);
       const sec = this.vc.v.sec, job = this.job;
       this.prepareAround(sec).then(() => { // komşu bölüm hazır olunca boş kalan görünümü doldur
-        if (job !== this.job || this.flip || !this.vc.v || this.vc.v.sec !== sec) return;
+        if (job !== this.job || this.flip || this.pend || !this.vc.v || this.vc.v.sec !== sec) return;
+        const had = this.vp.v && this.vn.v;
         if (!this.vp.v) this.fill(this.vp, this.before(this.vc.v));
         if (!this.vn.v) this.fill(this.vn, this.after(this.vc.v));
+        if (this.hot && !had) this.rest();
       });
     }
 
     async goTo(sec, off, push) {
       if (!this.book) return;
       if (this.flip) this.settle(true);
+      this.sync();
       if (push) { this.hist.push(this.here()); if (this.hist.length > 30) this.hist.shift(); }
       const job = this.job;
       await this.prepareAround(sec);
@@ -367,43 +445,55 @@
       if (!this.ready) return;
       if (this.flip) this.settle(true);
       if (!this.begin(dir, false)) { this.on.edge(dir); return; }
-      this.play(dir > 0 ? 1 : 0, 760 / this.S.speed, ease);
+      this.play(dir > 0 ? 1 : 0, 760 / this.S.speed, ease, true);
     }
+    // Çevirme bittikten sonraya bırakılan iş (yeni komşu sayfanın hazırlanması) burada yapılır
+    sync() { const fn = this.pend; if (!fn) return; clearTimeout(this.pendT); this.pend = null; fn(); }
     begin(dir, top) {
+      this.sync();
       const other = dir > 0 ? this.vn : this.vp;
       if (!other.v || !this.ready) return false;
       const a = dir > 0 ? this.vc : other, b = dir > 0 ? other : this.vc, sp = this.L.spread;
       const f = this.flip = { dir, a, b, top, p: dir > 0 ? 0 : 1, dy: 0, kind: this.S.effect, raf: 0 };
+      this.busy = performance.now();
       this.box.classList.add('flipping');
-      const z = (leaf, n, left) => { leaf.el.style.cssText = `left:${left}px;z-index:${n}`; };
-      const X = this.L.spine;
+      const z = (leaf, n, left) => { leaf.hold.style.cssText = `left:${left}px;z-index:${n}`; };
+      const X = this.L.spine, idle = dir > 0 ? this.vp : this.vn;
+      // Bu çevirmede yeri olmayan görünüm en altta kalır; üstünde sayfa yoksa (kapağın solu) gizlenir
+      if (this.hot) for (const l of [idle.l, idle.r]) if (l.hold.style.visibility !== 'hidden') { if (sp && isVoid(a.l)) l.hold.style.visibility = 'hidden'; else l.hold.style.zIndex = 0; }
+      this.box.classList.toggle('folding', f.kind === 'kivrim');
       if (f.kind === 'kivrim') {
         if (sp) z(a.l, 1, 0);
         z(b.r, 2, X); z(a.r, 4, X);
         f.flap = sp ? b.l : this.back;
         z(f.flap, 6, X);
-        f.flap.el.classList.add('flap');
+        if (this.hot) { a.r.hold.classList.add('fold'); f.flap.hold.classList.add('fold'); }
+        for (const [l, e] of [[f.flap, this.curl], [a.r, this.bend], [b.r, this.under]]) if (e.parentNode !== l.sb) l.sb.appendChild(e);
         this.cast.style.cssText = `left:${X}px;z-index:5`;
       } else {
         const [lo, hi] = [b, a];
         for (const [v, n] of [[lo, 1], [hi, 3]]) { if (sp) z(v.l, n, 0); z(v.r, n, X); }
+        if (f.kind === 'kaydir') for (const l of [b.l, b.r]) { l.shade.style.display = 'block'; l.shade.style.transform = `scale(${this.L.pw / B},${this.L.ph / B})`; }
       }
       this.draw();
       return true;
     }
-    play(to, dur, fn) {
-      const f = this.flip, from = f.p, dy0 = f.dy, d = Math.max(140, dur * Math.max(.35, Math.abs(to - from))), t0 = performance.now();
+    play(to, dur, fn, fresh) {
+      const f = this.flip, from = f.p, dy0 = f.dy, d = Math.max(140, dur * Math.max(.35, Math.abs(to - from))), hot = this.hot;
+      let t0 = performance.now(), at = fresh ? 0 : 8, was = 0;
       if (this.S.sound && f.kind !== 'yok' && !f.rung && to === (f.dir > 0 ? 1 : 0)) { f.rung = true; rustle(this.S.speed); }
       if (f.kind === 'yok') { f.p = to; this.settle(); return; }
       cancelAnimationFrame(f.raf);
       const step = now => {
-        const t = clamp((now - t0) / d, 0, 1);
+        // Telefonda saat ilk kare ekrana gelince başlar. Geciken bir kare hareketi sıçratmaz, biraz uzatır; uzama toplamda 120 ms'yi geçmez
+        if (hot) { if (was) at = Math.max(at + Math.min(now - was, 34), now - t0 - 120); else t0 = now; was = now; }
+        const t = clamp((hot ? at : now - t0) / d, 0, 1);
         f.p = from + (to - from) * fn(t); f.dy = dy0 * (1 - t);
         if (t < 1) { this.draw(); f.raf = requestAnimationFrame(step); } else this.settle();
       };
       f.target = to; f.raf = requestAnimationFrame(step);
       // Pencere gizliyken kare gelmez; çevirme yarım kalmasın
-      clearTimeout(f.guard); f.guard = setTimeout(() => { if (this.flip === f) { f.p = to; this.settle(); } }, d + 400);
+      clearTimeout(f.guard); f.guard = setTimeout(() => { if (this.flip === f) { f.p = to; this.settle(); } }, hot ? d * 2 + 900 : d + 400);
     }
     // Çevirmeyi bitirir; force: yarım kalmış animasyonu hedefine ulaşmış sayar
     settle(force) {
@@ -412,16 +502,18 @@
       cancelAnimationFrame(f.raf); clearTimeout(f.guard);
       if (force) f.p = f.target === undefined ? (f.dir > 0 ? 0 : 1) : f.target;
       const done = f.dir > 0 ? f.p > .5 : f.p < .5;
-      if (f.flap) f.flap.el.classList.remove('flap');
-      for (const v of [f.a, f.b]) for (const l of [v.l, v.r]) l.el.style.cssText = '';
-      this.flip = null;
-      if (done) {
-        const { vp, vc, vn } = this;
-        if (f.dir > 0) { this.vp = vc; this.vc = vn; this.vn = vp; this.fill(this.vn, this.after(this.vc.v)); }
-        else { this.vn = vc; this.vc = vp; this.vp = vn; this.fill(this.vp, this.before(this.vc.v)); }
-      }
+      this.flip = null; this.busy = performance.now();
+      if (!done) { this.rest(); return; }
+      const { vp, vc, vn } = this;
+      if (f.dir > 0) { this.vp = vc; this.vc = vn; this.vn = vp; } else { this.vn = vc; this.vc = vp; this.vp = vn; }
       this.rest();
-      if (done) { this.anchor = this.here(); this.moved(); }
+      const next = () => {
+        if (f.dir > 0) this.fill(this.vn, this.after(this.vc.v)); else this.fill(this.vp, this.before(this.vc.v));
+        this.rest(); this.anchor = this.here(); this.moved();
+      };
+      if (!this.hot || force) { next(); return; }
+      // Son kare ekrana gelsin, komşu sayfa ondan sonra hazırlansın
+      this.anchor = this.here(); this.pend = next; this.pendT = setTimeout(() => this.sync(), 50);
     }
 
     draw() {
@@ -429,10 +521,10 @@
       if (f.kind !== 'kivrim') {
         const w = spread ? W * 2 : W;
         for (const l of [f.a.l, f.a.r]) {
-          if (f.kind === 'kaydir') { l.el.style.transform = `translateX(${-p * w * 1.04}px)`; }
-          else l.el.style.opacity = 1 - p;
+          if (f.kind === 'kaydir') { l.hold.style.transform = `translateX(${-p * w * 1.04}px)`; }
+          else l.hold.style.opacity = 1 - p;
         }
-        if (f.kind === 'kaydir') for (const l of [f.b.l, f.b.r]) l.shade.style.cssText = `opacity:${.28 * (1 - p)};background:#000;left:0;width:100%;height:100%`;
+        if (f.kind === 'kaydir') for (const l of [f.b.l, f.b.r]) l.shade.style.opacity = .28 * (1 - p);
         return;
       }
       // Kâğıdın köşesi C=(W, cy), çekildiği nokta P; başlangıç noktası sırt çizgisi
@@ -454,32 +546,41 @@
       const poly = q => q.length > 2 ? `polygon(${q.map(c => c[0].toFixed(1) + 'px ' + c[1].toFixed(1) + 'px').join(',')})` : 'polygon(0 0,0 0,0 0)';
 
       const front = f.a.r.el.style, flap = f.flap.el.style;
-      front.clipPath = poly(keep);
       // Ön yüzdeki (x,y), arka yüzde u=W-x noktasıdır; kat çizgisine göre yansıması düz bir dönüştür
       const a = 2 * nx * nx - 1, b = 2 * nx * ny, k = (W - mx) * nx - my * ny;
-      const M = `matrix(${a},${b},${-b},${1 - 2 * ny * ny},${W - 2 * k * nx},${-2 * k * ny})`;
-      flap.transform = M;
-      flap.clipPath = poly(fold.map(([u, v]) => [W - u, v]));
+      const M = [a, b, -b, 1 - 2 * ny * ny, W - 2 * k * nx, -2 * k * ny];
+      if (this.hot) {
+        // Kabın sağ kenarı kat çizgisine oturur ve ötesini keser; içindeki yaprak ters yönde döndürülür, yerinde kalır
+        const S = this.L.hs, ox = mx - S * nx + S * ny, oy = my - S * ny - S * nx;
+        const inv = [nx, -ny, ny, nx, -(nx * ox + ny * oy), ny * ox - nx * oy];
+        f.a.r.hold.style.transform = f.flap.hold.style.transform = mat([nx, ny, -ny, nx, ox, oy]);
+        front.transform = mat(inv); flap.transform = mat(mul(inv, M));
+      } else {
+        front.clipPath = poly(keep);
+        flap.transform = mat(M); flap.clipPath = poly(fold.map(([u, v]) => [W - u, v]));
+      }
 
       // Işık ve gölge: kat çizgisi boyunca uzanan şeritler
       const len = D * 2, high = Math.sin(Math.PI * clamp(p, 0, 1));
-      const strip = (leaf, cls, ox, oy, dx, dy, w, o) => {
-        leaf.shade.className = 'lf-shade ' + cls;
-        leaf.shade.style.cssText = `width:${w.toFixed(1)}px;height:${len}px;opacity:${o.toFixed(3)};transform-origin:0 ${D}px;transform:translate(${ox.toFixed(1)}px,${(oy - D).toFixed(1)}px) rotate(${Math.atan2(dy, dx)}rad)`;
+      const strip = (e, ox, oy, dx, dy, w, o) => {
+        const s = e.style, u = w / B, v = len / B;
+        s.transform = mat([dx * u, dy * u, -dy * v, dx * v, ox + dy * D, oy - dx * D]); s.opacity = o.toFixed(3);
       };
       const depth = d / 2;
-      strip(f.flap, 'curl', W - mx, my, -nx, ny, clamp(depth, 6, W * .34), .35 + .65 * Math.min(1, depth / (W * .2)) * (1 - Math.max(0, p - .86) / .14 * .9));
-      strip(f.a.r, 'bend', mx, my, -nx, -ny, clamp(depth * .5, 4, W * .16), Math.min(1, high * 1.6));
-      strip(f.b.r, 'under', mx, my, nx, ny, clamp(depth * .9, 8, W * .4), Math.min(1, high * 1.5));
+      // Çift sayfada yaprak sola yatarken kıvrım gölgesi tümüyle söner; yoksa çevirme bitince birden silinirdi
+      const lay = clamp((p - .76) / .24, 0, 1), full = .35 + .65 * Math.min(1, depth / (W * .2));
+      strip(this.curl, W - mx, my, -nx, ny, clamp(depth, 6, W * .34), spread ? full * (1 - lay * lay * (3 - 2 * lay)) : .35 + (full - .35) * (1 - Math.max(0, p - .86) / .14 * .9));
+      strip(this.bend, mx, my, -nx, -ny, clamp(depth * .5, 4, W * .16), Math.min(1, high * 1.6));
+      strip(this.under, mx, my, nx, ny, clamp(depth * .9, 8, W * .4), Math.min(1, high * 1.5));
 
       // Kıvrılan kâğıdın serbest kenarlarının altına düşen gölge
-      const cs = this.cast.style, side = fold.filter(c => c[0] > W - .5).map(c => c[1]), edge = fold.filter(c => Math.abs(c[1] - cy) < .5).map(c => c[0]);
-      cs.transform = M; cs.opacity = (high * .9).toFixed(3);
+      const side = fold.filter(c => c[0] > W - .5).map(c => c[1]), edge = fold.filter(c => Math.abs(c[1] - cy) < .5).map(c => c[0]);
+      this.cast.style.transform = mat(M);
       const y0 = Math.min(...side, H), y1 = Math.max(...side, 0), x0 = Math.min(...edge, W), x1 = Math.max(...edge, 0), sw = 10 + 26 * high;
-      this.castA.style.cssText = side.length > 1 ? `left:${-sw}px;width:${sw}px;top:${y0}px;height:${y1 - y0}px` : 'display:none';
-      this.castA.className = f.top ? 'ca up' : 'ca'; this.castB.className = f.top ? 'cb up' : 'cb'; this.castC.className = f.top ? 'cc up' : 'cc';
-      this.castB.style.cssText = edge.length > 1 ? `left:${W - x1}px;width:${x1 - x0}px;height:${sw * .7}px;top:${f.top ? -sw * .7 : H}px` : 'display:none';
-      this.castC.style.cssText = side.length > 1 && edge.length > 1 ? `left:${-sw}px;width:${sw}px;height:${sw * .7}px;top:${f.top ? -sw * .7 : H}px` : 'display:none';
+      // Üst köşeden çevirirken parçalar dikey olarak aynalanır
+      const put = (e, on, l, t, w, h) => { const s = e.style; s.opacity = on ? (high * .9).toFixed(3) : 0; if (on) s.transform = mat([w / B, 0, 0, (f.top ? -h : h) / B, l, f.top ? t + h : t]); };
+      const hs = sw * .7, ty = f.top ? -hs : H, A = side.length > 1, E = edge.length > 1;
+      put(this.castA, A, -sw, y0, sw, y1 - y0); put(this.castB, E, W - x1, ty, x1 - x0, hs); put(this.castC, A && E, -sw, ty, sw, hs);
     }
 
     // ---------- Dokunma ve fare ----------
@@ -487,11 +588,12 @@
       let g = null, wheel = 0, wt = 0;
       const st = this.stage;
       const inText = (e, leaf) => { const r = leaf.clip.getBoundingClientRect(); return e.clientX > r.left - 4 && e.clientX < r.right + 4 && e.clientY > r.top && e.clientY < r.bottom; };
-      const local = e => { const r = this.box.getBoundingClientRect(); return [(e.clientX - r.left) / this.k - this.L.spine, (e.clientY - r.top) / this.k]; };
+      const local = (e, q) => { const r = q || this.box.getBoundingClientRect(); return [(e.clientX - r.left) / this.k - this.L.spine, (e.clientY - r.top) / this.k]; };
       const selected = () => { const s = getSelection(); return s && !s.isCollapsed && st.contains(s.anchorNode); };
 
       st.addEventListener('pointerdown', e => {
         if (!this.ready || e.button || (g && g.id !== e.pointerId)) return;
+        this.busy = performance.now();
         const leafEl = e.target.closest && e.target.closest('.leaf');
         const onText = leafEl && leafEl.leaf && !leafEl.leaf.el.classList.contains('solo') && inText(e, leafEl.leaf);
         g = { id: e.pointerId, x: e.clientX, y: e.clientY, t: performance.now(), had: selected(), drag: false, free: e.pointerType !== 'mouse' || !onText, lx: e.clientX, lt: performance.now(), v: 0 };
@@ -505,7 +607,8 @@
           if (Math.hypot(dx, dy) < 9) return;
           if (Math.abs(dx) < Math.abs(dy) || selected()) { g.dead = true; return; }
           if (this.flip) this.settle(true);
-          const [x, y] = local(e);
+          g.box = this.box.getBoundingClientRect(); // kitap sürüklerken yer değiştirmez, bir kez ölçmek yeter
+          const [x, y] = local(e, g.box);
           const dir = dx < 0 ? 1 : -1;
           if (!this.begin(dir, y < this.L.ph * .4)) { g.dead = true; this.on.edge(dir); return; }
           g.drag = true; g.dir = dir; g.sx = x;
@@ -517,7 +620,7 @@
         if (now > g.lt) { g.v = g.v * .5 + (e.clientX - g.lx) / (now - g.lt) * .5; g.lx = e.clientX; g.lt = now; }
         const f = this.flip;
         if (!f) return;
-        const m = (local(e)[0] - g.sx) * g.gain;
+        const m = (local(e, g.box)[0] - g.sx) * g.gain;
         f.p = clamp(g.dir > 0 ? -m : 1 - m, 0, 1);
         f.dy = clamp(dy / this.k * .8, -this.L.ph * .4, this.L.ph * .4);
         if (!f.req) { f.req = true; requestAnimationFrame(() => { f.req = false; if (this.flip === f && f.target === undefined) this.draw(); }); }
@@ -567,7 +670,7 @@
       if (!s || s.isCollapsed || !s.rangeCount) return null;
       const r = s.getRangeAt(0), host = n => (n.nodeType === 1 ? n : n.parentElement).closest('.leaf');
       const A = host(r.startContainer);
-      if (!A || !A.leaf || A.leaf.page === null || !this.stage.contains(A)) return null;
+      if (!A || !A.leaf || A.leaf.page === null || (A.leaf !== this.vc.l && A.leaf !== this.vc.r)) return null;
       const L = A.leaf, bk = L.flow.firstElementChild;
       const at = (n, o) => { const q = document.createRange(); q.setStart(bk, 0); q.setEnd(n, o); return plain(q.toString()).length; };
       const a = at(r.startContainer, r.startOffset);
@@ -607,6 +710,8 @@
       return `rgb(${t.map(v => Math.round(v / n)).join(',')})`;
     } catch (_) { return ''; }
   }
+
+  const isVoid = leaf => leaf.el.classList.contains('void');
 
   // Kenar boşlukları düşülünce kitaba kalan yer
   function space(w, h, spread, framed, low) {
